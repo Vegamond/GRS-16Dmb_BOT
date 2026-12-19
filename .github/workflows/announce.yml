@@ -1,0 +1,44 @@
+name: Оголошення в групу
+
+# Разове повідомлення від бота: Actions → «Оголошення в групу» → Run workflow.
+# Текст — HTML Telegram; \n у тексті = новий рядок.
+# test = так → повідомлення лише тобі в особисті (TEST_CHAT_ID).
+
+on:
+  workflow_dispatch:
+    inputs:
+      text:
+        description: "Текст оголошення (HTML, \\n = новий рядок)"
+        required: true
+        type: string
+      test:
+        description: "Тільки мені в особисті (перевірка)"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  announce:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install deps
+        run: pip install requests
+
+      - name: Send announcement
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          TEST_CHAT_ID: ${{ secrets.TEST_CHAT_ID }}
+          ANNOUNCE_TEXT: ${{ inputs.text }}
+        run: |
+          if [ "${{ inputs.test }}" = "true" ]; then
+            python announce.py --test
+          else
+            python announce.py
+          fi
