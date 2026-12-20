@@ -98,6 +98,49 @@ def load_moodle_links() -> Dict[str, str]:
 
 MOODLE_LINKS = load_moodle_links()
 
+PERIODS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "periods.json")
+
+
+def load_periods() -> List[Dict]:
+    """Періоди без пар (канікули, практика) — у periods.json поруч з ботом:
+    [{"from": "2026-12-21", "to": "2027-01-10", "title": "Зимові канікули",
+      "emoji": "🎄", "note": "текст для студентів"}].
+    У такі дні без подій у календарі бот не пише «пар немає», а один раз
+    повідомляє про початок періоду. Події (свята, консультації) показує як завжди."""
+    try:
+        with open(PERIODS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return []
+    except Exception as e:
+        print(f"WARNING: periods.json is broken, periods skipped: {e}")
+        return []
+    out = []
+    for p in data if isinstance(data, list) else []:
+        try:
+            out.append({**p, "from": dt.date.fromisoformat(p["from"]),
+                        "to": dt.date.fromisoformat(p["to"])})
+        except Exception:
+            print(f"WARNING: bad period skipped: {p}")
+    return out
+
+
+PERIODS = load_periods()
+
+
+def period_for(day: dt.date) -> Optional[Dict]:
+    return next((p for p in PERIODS if p["from"] <= day <= p["to"]), None)
+
+
+def period_notice(p: Dict) -> str:
+    d = lambda x: x.strftime("%d.%m")
+    msg = f"{p.get('emoji', '📌')} <b>{escape_html(p.get('title', 'Без пар'))}</b>\n\n"
+    msg += f"🗓️ {d(p['from'])} – {d(p['to'])}\n"
+    if p.get("note"):
+        msg += f"\n{escape_html(p['note'])}"
+    return msg
+
+
 ZOOM_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zoom.json")
 
 
@@ -357,6 +400,8 @@ def detect_type(tail: str) -> Optional[str]:
         return "Залік"
     if "екзамен" in t:
         return "Екзамен"
+    if "свято" in t or "корпоратив" in t:
+        return "Свято"
     return None
 
 
@@ -668,6 +713,7 @@ TYPE_ICONS = {
     "Лабораторна": "🧪",
     "Семінар": "🗣️",
     "Консультація": "💬",
+    "Свято": "🎄",
 }
 
 # Короткі підписи посилань для рядка «📘 Moodle · 🔗 Zoom»
@@ -748,7 +794,8 @@ def format_event(ev: Event, with_links: bool = True) -> List[str]:
         lines.append(nb(f"🕒 <b>{time_txt}</b>"))
 
     # 2) Дисципліна, під нею — її курс у Moodle (подалі від Zoom)
-    lines.append(f"📚 <b>{escape_html(discipline)}</b>")
+    icon = "🎉" if etype == "Свято" else "📚"
+    lines.append(f"{icon} <b>{escape_html(discipline)}</b>")
     if with_links and moodle_url:
         lines.append(nb(link_html("moodle", moodle_url)))
 
@@ -1171,6 +1218,21 @@ def main():
             mark_posted(state, key, stamp)
             save_state(state)
 
+    def quiet_period_day(target: dt.date, announce: bool) -> bool:
+        """День канікул/практики без подій: True — посту про розклад не буде.
+        Вечірній запуск один раз за період повідомляє про його початок."""
+        per = period_for(target)
+        if not per or events_in_range(all_events, target, target):
+            return False
+        mark = f"period:{iso_date(per['from'])}"
+        if announce and (test or should_post(state, "last_period", mark)):
+            send(period_notice(per))
+            remember("last_period", mark)
+            print(f"Posted period notice: {per.get('title')}.")
+        else:
+            print(f"Skipping: {per.get('title')} on {iso_date(target)}, no events.")
+        return True
+
     if os.getenv("GITHUB_EVENT_NAME") == "schedule" and not test:
         lo, hi = SCHEDULE_WINDOWS[args.mode]
         h = now_kyiv().hour
@@ -1192,6 +1254,8 @@ def main():
             return
         target = today
         stamp = f"today:{iso_date(target)}"
+        if quiet_period_day(target, announce=False):
+            return
         if already_posted("last_today", stamp):
             print("Already posted today schedule for this date. Exiting.")
             return
@@ -1213,6 +1277,8 @@ def main():
             return
         target = today + dt.timedelta(days=1)
         stamp = f"tomorrow:{iso_date(target)}"
+        if quiet_period_day(target, announce=True):
+            return
         if already_posted("last_tomorrow", stamp):
             print("Already posted tomorrow schedule for this date. Exiting.")
             return
@@ -1244,6 +1310,11 @@ def main():
             print("Already posted weekly schedule for this week-range. Exiting.")
             return
         week_events = events_in_range(all_events, next_monday, next_sunday)
+        if not week_events and all(period_for(next_monday + dt.timedelta(days=i))
+                                   for i in range(7)):
+            print("Skipping week: no events, the whole week is holidays/practice.")
+            remember("last_week", stamp)
+            return
         messages = format_week_messages(week_events, next_monday, next_sunday)
         if not test and schedule_thread_id is None:
             print("WARNING: TG_SCHEDULE_THREAD_ID not set. Weekly post will go to general chat.")
