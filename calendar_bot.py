@@ -954,13 +954,23 @@ def plural_pairs(n: int) -> str:
     return f"{n} пар"
 
 
-def day_summary(events: List[Event]) -> str:
+def day_summary(events: List[Event], day: Optional[dt.date] = None) -> str:
     """«3 пари · 09:00–13:50 · 🛑 РКР» — підсумок дня в тижневому пості."""
+    per = period_for(day) if day else None
     if not events:
+        if per:
+            return f"{per.get('title', 'вільний день').lower()} {per.get('emoji', '')}".strip()
         return "вільний день 🎉"
     evs = sorted(events, key=lambda e: e.start)
-    parts = [plural_pairs(len(evs)), f"{hhmm(evs[0].start)}–{hhmm(max(e.end for e in evs))}"]
     types = {split_summary(e.summary)[1] for e in evs}
+    n_pairs = sum(1 for e in evs if split_summary(e.summary)[1] != "Свято")
+    span = f"{hhmm(evs[0].start)}–{hhmm(max(e.end for e in evs))}"
+    if not n_pairs:
+        # Лише свято/подія — без «1 пара»
+        return f"🎉 свято · {span}"
+    parts = [plural_pairs(n_pairs), span]
+    if "Свято" in types:
+        parts.append("🎉 свято")
     if RKR_TYPE in types:
         parts.append("🛑 РКР")
     for t in ("Залік", "Іспит", "Екзамен"):
@@ -971,7 +981,7 @@ def day_summary(events: List[Event]) -> str:
 
 def format_week_day(events: List[Event], day: dt.date) -> str:
     """День у тижневому пості: заголовок з підсумком + деталі в розгортній цитаті."""
-    head = f"📅 <b>{UA_DOW[day.weekday()]} · {fmt_date_short(day)}</b> — {day_summary(events)}"
+    head = f"📅 <b>{UA_DOW[day.weekday()]} · {fmt_date_short(day)}</b> — {day_summary(events, day)}"
     if not events:
         return head
     # У цитаті менше місця — короткий роздільник, щоб не переносився на телефоні
