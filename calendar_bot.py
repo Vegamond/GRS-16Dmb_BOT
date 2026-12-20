@@ -641,6 +641,91 @@ def weathercode_ua(code: int) -> Tuple[str, str]:
     return mapping.get(code, ("🌡️", "погода"))
 
 
+def get_week_weather_dnipro(start: dt.date, days: int = 7) -> List[Dict]:
+    """Прогноз на тиждень: [{day, code, tmin, tmax, p}] — для дайджесту на канікулах."""
+    url = (
+        "https://api.open-meteo.com/v1/forecast?latitude=48.45&longitude=34.98"
+        "&daily=weathercode,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+        "&forecast_days=10&timezone=Europe%2FKyiv"
+    )
+    try:
+        r = requests.get(url, timeout=20)
+        r.raise_for_status()
+        d = r.json()["daily"]
+        out = []
+        for i in range(days):
+            day = start + dt.timedelta(days=i)
+            if day.isoformat() not in d["time"]:
+                continue
+            k = d["time"].index(day.isoformat())
+            p = (d.get("precipitation_probability_max") or [None] * (k + 1))[k]
+            out.append({"day": day, "code": d["weathercode"][k],
+                        "tmin": int(round(d["temperature_2m_min"][k])),
+                        "tmax": int(round(d["temperature_2m_max"][k])),
+                        "p": int(p) if p is not None else None})
+        return out
+    except Exception as e:
+        print(f"WARNING: week weather failed: {e}")
+        return []
+
+
+# Побажання тижня для дайджесту на канікулах/практиці (по черзі, без повторів поспіль)
+WEEK_WISHES = [
+    "Нехай цей тиждень буде теплим, навіть якщо за вікном мороз ☕",
+    "Висипайся без будильника - ти це заслужив(ла) 😴",
+    "Зустрінься з тими, кого давно не бачив(ла). Це найкращий подарунок 🤗",
+    "Спробуй приготувати щось нове - ми ж ресторанна справа 👨‍🍳",
+    "Менше новин, більше прогулянок і живого спілкування 🚶",
+    "Нехай усе задумане на цей тиждень складеться легко ✨",
+    "Знайди хвилинку для улюбленої книги чи фільму 📚",
+    "Будь добрим(ою) до себе - відпочинок теж робота 💛",
+    "Зроби одну маленьку справу, яку давно відкладав(ла) ✅",
+    "Подзвони рідним просто так - їм буде приємно 📞",
+    "Нехай кава буде міцною, а настрій - ще міцнішим ☕",
+    "Посміхнися незнайомцю - це заразно 🙂",
+    "Відкрий для себе нове місце в рідному місті 🗺️",
+    "Тиша, плед і гарячий чай - іноді це все, що треба 🫖",
+    "Нехай кожен день тижня має хоча б одну приємну дрібничку 🎁",
+    "На практиці дивись уважно: найкращі навички беруться з реальної роботи 💼",
+    "Запиши три речі, за які ти вдячний(а) цього тижня 📝",
+    "Бережи себе і тих, хто поруч ❤️",
+    "Не забувай пити воду і робити перерви від екрана 💧",
+    "Нехай цей тиждень принесе гарні новини 📬",
+]
+
+
+def week_wish(start: dt.date) -> str:
+    return WEEK_WISHES[start.toordinal() // 7 % len(WEEK_WISHES)]
+
+
+def format_period_week(per: Dict, start: dt.date, end: dt.date,
+                       weather: List[Dict], next_per: Optional[Dict]) -> str:
+    """Тижневий дайджест замість розкладу, коли весь тиждень без пар."""
+    msg = (f"{per.get('emoji', '📌')} <b>{escape_html(per.get('title', 'Без пар'))}</b> · "
+           f"тиждень {fmt_date_short(start)} – {fmt_date_short(end)}\n\n")
+    # Відлік до кінця періоду
+    left = (per["to"] - start).days + 1
+    after = (f"{next_per.get('emoji', '')} {escape_html(next_per.get('title', ''))}".strip()
+             if next_per else "навчання")
+    if left > 7:
+        msg += f"⏳ До кінця ще {left} дн. (до {fmt_date_short(per['to'])}), далі - {after}\n\n"
+    else:
+        msg += f"⏳ Це останній тиждень! З {fmt_date_short(per['to'] + dt.timedelta(days=1))} - {after}\n\n"
+    if weather:
+        msg += "🌡️ <b>Погода в Дніпрі на тиждень</b>\n"
+        rows = []
+        for w in weather:
+            icon, _ = weathercode_ua(w["code"])
+            sign = lambda t: f"+{t}" if t > 0 else str(t)
+            row = f"{UA_DOW_SHORT[w['day'].weekday()]} {w['day'].day:02d} {icon} {sign(w['tmin'])}…{sign(w['tmax'])}°"
+            if w.get("p") is not None and w["p"] >= 50:
+                row += f" · ☔ {w['p']}%"
+            rows.append(row)
+        msg += "<blockquote>" + "\n".join(rows) + "</blockquote>\n\n"
+    msg += f"✨ <b>Побажання тижня</b>\n{escape_html(week_wish(start))}"
+    return msg
+
+
 SNOW_CODES = {71, 73, 75, 77, 85, 86}
 ICE_CODES = {56, 57, 66, 67}
 
@@ -1312,8 +1397,19 @@ def main():
         week_events = events_in_range(all_events, next_monday, next_sunday)
         if not week_events and all(period_for(next_monday + dt.timedelta(days=i))
                                    for i in range(7)):
-            print("Skipping week: no events, the whole week is holidays/practice.")
+            # Весь тиждень без пар — замість розкладу дайджест: погода, відлік, побажання
+            per = period_for(next_monday)
+            next_per = period_for(per["to"] + dt.timedelta(days=1))
+            digest = format_period_week(per, next_monday, next_sunday,
+                                        get_week_weather_dnipro(next_monday), next_per)
+            send(digest, thread=schedule_thread_id)
             remember("last_week", stamp)
+            try:
+                send(DONATE_LINE, thread=schedule_thread_id,
+                     reply_markup=DONATE_BUTTON, banner=False)
+            except Exception as e:
+                print(f"WARNING: donate message failed: {e}")
+            print("Posted period week digest + donate.")
             return
         messages = format_week_messages(week_events, next_monday, next_sunday)
         if not test and schedule_thread_id is None:
