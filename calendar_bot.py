@@ -591,8 +591,17 @@ def get_weather_dnipro(day: dt.date) -> Optional[Dict]:
         "&timezone=Europe%2FKyiv"
     )
     try:
-        r = requests.get(url, timeout=20)
-        r.raise_for_status()
+        # Кілька спроб: сервіс погоди іноді не відповідає з першого разу
+        for attempt in range(3):
+            try:
+                r = requests.get(url, timeout=20)
+                r.raise_for_status()
+                break
+            except requests.RequestException as e:
+                print(f"WARNING: weather attempt {attempt + 1} failed: {e}")
+                if attempt == 2:
+                    raise
+                time.sleep(5)
         data = r.json()
         daily = data.get("daily", {})
         dates = daily.get("time", [])
