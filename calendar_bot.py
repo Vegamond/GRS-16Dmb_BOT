@@ -585,8 +585,8 @@ def get_weather_dnipro(day: dt.date) -> Optional[Dict]:
         "https://api.open-meteo.com/v1/forecast"
         f"?latitude={lat}&longitude={lon}"
         "&daily=weathercode,temperature_2m_max,temperature_2m_min,"
-        "precipitation_probability_max,wind_speed_10m_max"
-        "&hourly=temperature_2m"
+        "precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,snowfall_sum"
+        "&hourly=temperature_2m,weathercode,visibility"
         "&wind_speed_unit=ms"
         "&timezone=Europe%2FKyiv"
     )
@@ -611,7 +611,9 @@ def get_weather_dnipro(day: dt.date) -> Optional[Dict]:
 
         p = daily.get("precipitation_probability_max", [None] * (idx + 1))[idx]
         wind = daily.get("wind_speed_10m_max", [None] * (idx + 1))[idx]
+        alerts = weather_alerts(day, daily, idx, hourly)
         return {
+            "alerts": alerts,
             "code": daily["weathercode"][idx],
             "tmorning": int(round(tmorning)),
             "tmax": int(round(daily["temperature_2m_max"][idx])),
@@ -730,21 +732,78 @@ SNOW_CODES = {71, 73, 75, 77, 85, 86}
 ICE_CODES = {56, 57, 66, 67}
 
 
+def weather_alerts(day: dt.date, daily: Dict, idx: int, hourly: Dict) -> List[str]:
+    """Попередження лише про незвичайну погоду (туман, ожеледиця, сильний сніг,
+    мороз, шквальний вітер, гроза, спека). Звичайний день — порожній список."""
+    def dv(key):
+        arr = daily.get(key) or []
+        return arr[idx] if idx < len(arr) else None
+
+    # Години дня: код погоди і видимість (м)
+    hours = {}
+    for i, t in enumerate(hourly.get("time", [])):
+        if t.startswith(day.isoformat()):
+            h = int(t[11:13])
+            hours[h] = {
+                "code": (hourly.get("weathercode") or [None] * (i + 1))[i],
+                "vis": (hourly.get("visibility") or [None] * (i + 1))[i],
+            }
+    codes = {v["code"] for v in hours.values() if v["code"] is not None} | {dv("weathercode")}
+    out = []
+    # Туман прогнозується неточно — пишемо обережно, лише для ранку
+    morning = [hours[h] for h in range(5, 12) if h in hours]
+    fog = any(v["code"] in (45, 48) for v in morning) or any(
+        v["vis"] is not None and v["vis"] < 500 for v in morning)
+    if fog:
+        out.append("🌫️ Можливий туман зранку — погана видимість, водіям обережно")
+    if codes & ICE_CODES:
+        out.append("🧊 Ожеледиця — взуття, що не ковзає, і без поспіху")
+    snow = dv("snowfall_sum")
+    if (snow is not None and snow >= 5) or codes & {75, 86}:
+        extra = f" (до {int(round(snow))} см)" if snow and snow >= 5 else ""
+        out.append(f"❄️ Сильний снігопад{extra} — заклади більше часу на дорогу")
+    tmin = dv("temperature_2m_min")
+    if tmin is not None and tmin <= -10:
+        out.append(f"🥶 Мороз до {int(round(tmin))}° — одягнися якнайтепліше")
+    gust = dv("wind_gusts_10m_max")
+    if gust is not None and gust >= 15:
+        out.append(f"💨 Пориви вітру до {int(round(gust))} м/с — обережно біля дерев і щитів")
+    if codes & {95, 96, 99}:
+        out.append("⛈️ Гроза — по можливості перечекай у приміщенні")
+    tmax = dv("temperature_2m_max")
+    if tmax is not None and tmax >= 33:
+        out.append(f"🥵 Спека до +{int(round(tmax))}° — пий більше води")
+    return out
+
+
 def weather_hints(w: Dict) -> List[str]:
-    """Підказки — тільки коли вони справді потрібні (не більше двох)."""
+    """Підказки — тільки коли вони справді потрібні (не більше двох).
+    Попередження про незвичайну погоду — завжди першими і без обмеження."""
+    alerts = w.get("alerts") or []
     hints = []
     code = w["code"]
-    if code in ICE_CODES:
+    if any(a.startswith(("🧊", "❄️")) for a in alerts):
+        pass
+    elif code in ICE_CODES:
         hints.append("🧊 Ожеледиця — обережно на дорогах")
     elif code in SNOW_CODES:
         hints.append("❄️ Сніг — обирай взуття, що не ковзає")
     elif w.get("p") is not None and w["p"] >= 40:
         hints.append(f"☔ Візьми парасольку — опади до {w['p']}%")
-    if w["tmorning"] <= 0:
+    if w["tmorning"] <= 0 and not any(a.startswith("🥶") for a in alerts):
         hints.append("🧣 Зранку мороз — одягнися тепліше")
-    if w.get("wind") is not None and w["wind"] >= 10:
+    if (w.get("wind") is not None and w["wind"] >= 10
+            and not any(a.startswith("💨") for a in alerts)):
         hints.append(f"💨 Сильний вітер — до {int(round(w['wind']))} м/с")
-    return hints[:2]
+    return alerts + hints[:max(0, 2 - len(alerts))]
+
+
+def format_weather_alert(day: dt.date, w: Optional[Dict]) -> Optional[str]:
+    """Окреме повідомлення-попередження (для днів без пар). None — нічого особливого."""
+    if not w or not w.get("alerts"):
+        return None
+    head = f"⚠️ <b>Погода на завтра · {UA_DOW[day.weekday()]} {fmt_date_short(day)}</b>"
+    return head + "\n\n" + "\n".join(w["alerts"])
 
 
 def fmt_temp(t: int) -> str:
@@ -1320,10 +1379,21 @@ def main():
         if not per or events_in_range(all_events, target, target):
             return False
         mark = f"period:{iso_date(per['from'])}"
+        alert = format_weather_alert(target, get_weather_dnipro(target)) if announce else None
+        alert_mark = f"alert:{iso_date(target)}"
         if announce and (test or should_post(state, "last_period", mark)):
-            send(period_notice(per))
+            msg = period_notice(per)
+            if alert:
+                msg += "\n\n" + alert
+            send(msg)
             remember("last_period", mark)
+            if alert:
+                remember("last_alert", alert_mark)
             print(f"Posted period notice: {per.get('title')}.")
+        elif alert and (test or should_post(state, "last_alert", alert_mark)):
+            send(alert)
+            remember("last_alert", alert_mark)
+            print(f"Posted weather alert for {iso_date(target)}.")
         else:
             print(f"Skipping: {per.get('title')} on {iso_date(target)}, no events.")
         return True
@@ -1367,12 +1437,13 @@ def main():
         print("Posted today schedule.")
 
     elif args.mode == "tomorrow":
-        if not test and is_saturday(today):
-            print("Skipping 'tomorrow': no posts on Saturday.")
-            return
         target = today + dt.timedelta(days=1)
         stamp = f"tomorrow:{iso_date(target)}"
+        # Канікули/практика: попередження про погоду — і в суботу ввечері
         if quiet_period_day(target, announce=True):
+            return
+        if not test and is_saturday(today):
+            print("Skipping 'tomorrow': no posts on Saturday.")
             return
         if already_posted("last_tomorrow", stamp):
             print("Already posted tomorrow schedule for this date. Exiting.")
