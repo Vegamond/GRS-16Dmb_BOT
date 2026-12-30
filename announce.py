@@ -27,6 +27,8 @@ def main() -> None:
             "text": text,
             "parse_mode": "HTML",
             "link_preview_options": {"is_disabled": True},
+            # Без звуку (вночі тощо): ANNOUNCE_SILENT=true
+            "disable_notification": os.environ.get("ANNOUNCE_SILENT", "").lower() == "true",
         },
         timeout=30,
     )

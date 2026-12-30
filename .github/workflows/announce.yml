@@ -16,6 +16,11 @@ on:
         required: false
         default: false
         type: boolean
+      silent:
+        description: "Без звуку (вночі)"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   announce:
@@ -36,6 +41,7 @@ jobs:
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           TEST_CHAT_ID: ${{ secrets.TEST_CHAT_ID }}
           ANNOUNCE_TEXT: ${{ inputs.text }}
+          ANNOUNCE_SILENT: ${{ inputs.silent }}
         run: |
           if [ "${{ inputs.test }}" = "true" ]; then
             python announce.py --test
